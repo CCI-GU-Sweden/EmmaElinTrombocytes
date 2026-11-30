@@ -4,13 +4,16 @@ Edit the settings below, then run: python download_all_data_for_training.py
 Requires the project's OMERO/CCIPy dependencies, NumPy, scikit-image and Pillow.
 Each image CSV has columns class, x, y, width, height in output-image pixels.
 Boxes are clipped to the 1024 x 1024 output; boxes outside it are omitted.
-Images with ROIs but no matching ground-truth rectangles get a header-only CSV.
+Only images with at least one shape in an unnamed ROI are exported. Such images
+with no matching ground-truth rectangles get a header-only CSV.
+Only OMERO images named with an .ome.tif or .ome.tiff suffix are processed;
+ordinary TIFF overview images and other image names are skipped.
 """
 
 # Settings: supply an OMERO session token and the group containing the datasets.
 TARGET_DIRECTORY = "training_data"
 OMERO_TOKEN = ""
-DATASET_IDS = []  # Example: [1159, 1214]
+DATASET_IDS = [1159, 1214, 1226, 1305, 1354, 1551, 1803, 1952, 2152, 2201, 2202, 2251, 2351, 2408, 2451]  # Example: [1159, 1214]
 OMERO_GROUP = "Emma-Josefsson-Lab"
 OMERO_HOST = "omero-cci-cli.gu.se"
 OMERO_PORT = "4064"
@@ -119,13 +122,17 @@ def main():
                 if connection.get_dataset(dataset_id) is None:
                     raise ValueError(f"Dataset {dataset_id} is unavailable")
                 for image_id in getter.get_image_ids_from_dataset(dataset_id):
-                    rois = list(getter.get_rois_for_image(image_id))
-                    if not rois:
-                        print(f"Skipping image {image_id}: no ROIs")
-                        continue
                     image = connection.get_image(image_id)
                     if image is None:
                         raise ValueError(f"Image {image_id} is unavailable")
+                    image_name = image.getName()
+                    if not isinstance(image_name, str) or not image_name.lower().endswith((".ome.tif", ".ome.tiff")):
+                        print(f"Skipping image {image_id}: not named as an OME-TIFF ({image_name!r})")
+                        continue
+                    rois = list(getter.get_rois_for_image(image_id))
+                    if not any(not unwrap(roi.getName()) and roi.copyShapes() for roi in rois):
+                        print(f"Skipping image {image_id}: no shapes in unnamed human ROIs")
+                        continue
                     stem = f"{dataset_id}_{image_id}"
                     processed, offset_x, offset_y = downscaled_image(image)
                     boxes = ground_truth_boxes(rois, image_id, offset_x, offset_y)
