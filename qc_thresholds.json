@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "image_size": 1024,
+  "training_images": 1418,
+  "percentile": 1,
+  "thresholds": {
+    "contrast": 35.0,
+    "sharpness": 13.81113483428955,
+    "noise": 12.0
+  }
+}

@@ -21,6 +21,7 @@ from PIL import Image
 import tifffile as tiff
 import numpy as np
 import config
+from image_quality import grid_mask, grid_aware_stretch, resize_mask
 
 label_names = [(0,"Cell"), (1,"Granule"), (2,"Atypical Granule"), (3,"Unclear if Granule")]
 
@@ -91,6 +92,10 @@ def init(session_token: str, session_group: str, use_test_host: bool = False, in
     return connection
 
 def color_stretch(img, low_cut_off, low_pt=1, high_pt=99):
+
+    if img.ndim == 2 and (low_pt, high_pt) == (1, 99):
+        mask = grid_mask(img, low_cut_off)
+        return grid_aware_stretch(img, mask, low_cut_off, config.FRACTION_DARK_TO_USE_CUTOFF)
 
     #check if large portion are zeroes
 
@@ -172,10 +177,11 @@ def load_inference_image_in_memory(image, img_size=512):
     plane = image.getPrimaryPixels().getPlane(theZ=0, theC=0, theT=0)
     if plane.ndim != 2 or plane.shape != (height, width):
         raise ValueError("OMERO returned an unexpected grayscale plane shape")
-    stretched = color_stretch(plane, config.LOW_CUTOFF)
+    mask = grid_mask(plane, config.LOW_CUTOFF)
+    stretched = grid_aware_stretch(plane, mask, config.LOW_CUTOFF, config.FRACTION_DARK_TO_USE_CUTOFF)
     scaled = resize(stretched, (img_size, img_size), anti_aliasing=True)
     scaled = np.clip(scaled * 255.0, 0, 255).astype(np.uint8)
-    return Image.fromarray(scaled).convert("RGB"), plane
+    return Image.fromarray(scaled).convert("RGB")
 
 
 def geometry_to_class_definitions(geometry: RoiGeometry, skiplist = []) -> int:

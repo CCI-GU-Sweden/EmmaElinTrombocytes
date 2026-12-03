@@ -1,6 +1,7 @@
 import argparse
 import csv
 import io
+import json
 import logging
 import sys
 import config
@@ -19,6 +20,7 @@ from ccipy.yolo_utils.cci_yolo_wrapper import CCIYoloWrapper
 from ccipy.utils.roi_geometry import RoiRectangle
 from ccipy.omero.omero_getter_ctx import OmeroGetterCtx
 from ccipy.omero.geometry_to_roi import geometry_to_roi_shape
+from image_quality import assess_quality, QC_VERSION
 
 def rectangles_intersect(rect1, rect2):
     """Check if two RoiRectangle objects overlap (any intersection counts as within)."""
@@ -44,13 +46,13 @@ def configure_console_logger(token):
     CCILogger._logger = logger
 
 
-def attach_csv_to_dataset(connection, dataset_id, csv_text):
+def attach_csv_to_dataset(connection, dataset_id, csv_text, prefix="annotations"):
     """Upload a CSV directly from memory as a new dataset file annotation."""
     gateway = connection.get_omero_connection()
     dataset = connection.get_dataset(dataset_id)
     if dataset is None:
         raise ValueError(f"Dataset {dataset_id} is unavailable; CSV was not attached")
-    name = f"annotations_{datetime.now():%Y-%m-%d_%H-%M-%S}_{uuid4().hex[:8]}.csv"
+    name = f"{prefix}_{datetime.now():%Y-%m-%d_%H-%M-%S}_{uuid4().hex[:8]}.csv"
     data = csv_text.encode("utf-8")
     with io.BytesIO(data) as source:
         original = gateway.createOriginalFileFromFileObj(
@@ -164,6 +166,7 @@ def main():
     min_granule_diameter = None
     max_granule_diameter = None
     remove_rois = False
+    qc_thresholds_path = None
 
     if args.config_name is not None:
         config_from_file = read_config_from_file("annotate", args.config_name)
@@ -186,6 +189,7 @@ def main():
             confidence_threshold = config_from_file.get("confidence_threshold", confidence_threshold)
             min_granule_diameter = config_from_file.get("min_granule_diameter")
             max_granule_diameter = config_from_file.get("max_granule_diameter")
+            qc_thresholds_path = config_from_file.get("qc_thresholds")
 
             #overrides for common config with specific config values if they exist
             group = config_from_file.get("omero_group", group)
@@ -211,6 +215,13 @@ def main():
     if quality_enabled and not (0 <= min_granule_diameter <= max_granule_diameter):
         raise ValueError("Invalid granule diameter range")
 
+    qc_thresholds = None
+    if qc_thresholds_path:
+        qc_config = json.loads(Path(qc_thresholds_path).read_text(encoding="utf-8"))
+        if qc_config.get("version") != QC_VERSION or qc_config.get("image_size") != config.YOLO_IMAGE_SIZE or config.YOLO_IMAGE_SIZE != 1024:
+            raise ValueError("QC calibration must be version 2 and match the 1024-pixel inference image; re-download and recalibrate older images")
+        qc_thresholds = qc_config["thresholds"]
+
     print("Use test host:", use_test_host)
     print("Group:", group)
 
@@ -226,6 +237,7 @@ def main():
     print("Filter border boxes:", filter_border)
     print("Border width:", border_width)
     print("Confidence threshold:", confidence_threshold)
+    print("Image QC calibration:", qc_thresholds_path or "disabled")
 
     # Ask for confirmation
     confirm = input("\nIs this correct? (Press 'y' to confirm, any other key to exit): ").strip().lower()
@@ -248,6 +260,10 @@ def main():
             csv_writer = csv.writer(csv_buffer)
             csv_writer.writerow(["dataset", "image name", "image id", "pixel size nm", "class name", "class id", "color", "conf", "x topleft pixels", "y topleft pixels", "width pixels", "height pixels", "object diameter nm", "object validity", "rejection reason"])
             row_count = 0
+            qc_buffer = io.StringIO(newline="")
+            qc_writer = csv.writer(qc_buffer)
+            qc_writer.writerow(["dataset", "image name", "image id", "QC_FLAG", "reasons", "valid_fraction", "contrast", "sharpness", "noise"])
+            qc_count = 0
 
             with OmeroGetterCtx(connection) as getter:
 
@@ -265,12 +281,18 @@ def main():
 
                     if remove_rois:
                         remove_ai_rois(connection, img_id)
-                    inference_image, img_arr = load_inference_image_in_memory(img, img_size=my_img_size)
+                    inference_image = load_inference_image_in_memory(img, img_size=my_img_size)
+                    if qc_thresholds is not None:
+                        qc, reasons = assess_quality(inference_image, qc_thresholds)
+                        qc_writer.writerow([dataset_id, img_name, img_id, bool(reasons), ";".join(reasons), qc["valid_fraction"], qc["contrast"], qc["sharpness"], qc["noise"]])
+                        qc_count += 1
+                        if reasons:
+                            CCILogger.warning(f"QC_FLAG image {img_id}: {', '.join(reasons)}")
                     img_width, img_height = img.getSizeX(), img.getSizeY()
                     pred = yolo_wrapper.predict(img=inference_image)
                     if not pred or len(pred) == 0:
                         CCILogger.warning(f"No prediction returned for image {img_id}")
-                        del pred, inference_image, img_arr
+                        del pred, inference_image
                         continue
 
                     CCILogger.info(f"Processing predictions for image {img_id}")
@@ -350,6 +372,9 @@ def main():
             else:
                 CCILogger.info(f"No annotation rows for dataset {dataset_id}; no CSV attached.")
             csv_buffer.close()
+            if qc_count:
+                attach_csv_to_dataset(connection, dataset_id, qc_buffer.getvalue(), prefix="image_qc")
+            qc_buffer.close()
         CCILogger.info("Done.")
     finally:
         connection.close()

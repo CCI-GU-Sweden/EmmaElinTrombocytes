@@ -58,8 +58,24 @@ Annotate:
 - border_width: Remove any object close of the boerder by pixel. Int <10>
 - remove_rois: When `true`, delete existing ROIs named exactly `from AI` from each eligible image before inference. When `false`, preserve all existing ROIs. Unnamed and differently named ROIs are always preserved.
 - confidence_threshold: minimum threshold to take in account for the annotation. Float (0-1) <0.0>
+- qc_thresholds: optional path to an image QC calibration JSON, for example `qc_thresholds.json`. When present, inference attaches a separate `image_qc_*.csv` to each dataset, with one row per processed image and `QC_FLAG`, reasons and measurements. Flagged images still undergo inference; the flag requests human review.
 
 config.py contains other important parameters (YOLO_IMAGE_SIZE, BATCH_SIZE...)
+
+## Experimental image quality control
+
+Re-download the training and QC images with the current downloader into fresh directories (set `TARGET_DIRECTORY` for each run), then calibrate and inspect them locally:
+
+```bash
+python image_quality.py calibrate training_data qc_thresholds.json
+python image_quality.py report qc_data qc_thresholds.json qc_report.csv
+```
+
+The downloader now saves the raw-image grid mask for each image in `grid_masks/`; QC requires these masks and rejects older images and version 1 calibrations. The old PNGs were stretched before grid masking and cannot be corrected from the PNG alone. After re-downloading, replace the old calibration and report using the commands above. Keep each download in a fresh directory to avoid mixing preprocessing versions.
+
+Before contrast-stretch percentiles or QC measurements, pixels below 1000 raw intensity units (12 for 8-bit images) that connect to the image boundary are masked as grid. A margin and padding are excluded from QC measurements too. This fixed-cutoff heuristic may miss lighter or disconnected grid regions and may mask other dark border regions; inspect it for your acquisition data. The preprocessing change also affects the image presented to YOLO, so assess model performance on the new preprocessing. QC measures the entire remaining image, not a segmented cell. Contrast stretching prevents recovery of absolute acquisition brightness, and sharpness and noise can be influenced by biological structure.
+
+The calibration uses the first percentile of training-image contrast and sharpness and the 99th percentile of a noise proxy. It flags images outside any of those limits, or when less than 10% of the image is usable. The limits are exploratory, not validated quality labels: review flagged and unflagged images against human assessments before relying on them. Downloaded images and inference must use the same 1024-pixel preprocessing. `qc_data` contains a mixture of quality levels, and missing annotations are not used as a quality label.
 
 Inference reads one 4096×4096 single-plane grayscale image directly from OMERO pixels into memory and saves predictions to OMERO after each image. It builds a dataset CSV in memory and attaches it to the dataset in OMERO when the run completes if it contains prediction rows; it does not save images, the CSV, or a log file locally. Images with other dimensions or multiple Z, channel or time planes are logged and skipped, with their ROIs untouched. Other errors stop the run: completed images remain annotated, the current image may already have lost its old AI ROIs if `remove_rois` is true, no CSV is attached for the incomplete dataset, and later datasets are not processed. The training script still uses local image files.
 

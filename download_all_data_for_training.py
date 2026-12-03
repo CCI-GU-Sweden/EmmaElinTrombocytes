@@ -4,16 +4,18 @@ Edit the settings below, then run: python download_all_data_for_training.py
 Requires the project's OMERO/CCIPy dependencies, NumPy, scikit-image and Pillow.
 Each image CSV has columns class, x, y, width, height in output-image pixels.
 Boxes are clipped to the 1024 x 1024 output; boxes outside it are omitted.
-Only images with at least one shape in an unnamed ROI are exported. Such images
-with no matching ground-truth rectangles get a header-only CSV.
+By default, only images with at least one shape in an unnamed ROI are exported.
+Set DOWNLOAD_ALL_IMAGES to True to also export images without such annotations.
+Images with no matching ground-truth rectangles get a header-only CSV.
 Only OMERO images named with an .ome.tif or .ome.tiff suffix are processed;
 ordinary TIFF overview images and other image names are skipped.
 """
 
 # Settings: supply an OMERO session token and the group containing the datasets.
-TARGET_DIRECTORY = "training_data"
-OMERO_TOKEN = ""
-DATASET_IDS = [1159, 1214, 1226, 1305, 1354, 1551, 1803, 1952, 2152, 2201, 2202, 2251, 2351, 2408, 2451]  # Example: [1159, 1214]
+TARGET_DIRECTORY = "qc_data"
+DOWNLOAD_ALL_IMAGES = True  # True: all eligible images; False: annotated images only.
+OMERO_TOKEN = "ff927c1c-03ee-42e0-84f2-32506d74f5c9"
+DATASET_IDS = [1354, 2617, 4352, 3254]  # Example: [1159, 1214]
 OMERO_GROUP = "Emma-Josefsson-Lab"
 OMERO_HOST = "omero-cci-cli.gu.se"
 OMERO_PORT = "4064"
@@ -34,6 +36,7 @@ from omero.rtypes import unwrap
 from ccipy.omero.cci_omero_connection import OmeroConnection
 from ccipy.omero.omero_getter_ctx import OmeroGetterCtx
 from ccipy.utils.cci_logger import CCILogger
+from image_quality import grid_mask, grid_aware_stretch
 
 
 def ground_truth_boxes(rois, image_id, offset_x, offset_y):
@@ -75,16 +78,13 @@ def downscaled_image(image):
     plane = image.getPrimaryPixels().getPlane(theZ=0, theC=0, theT=0)
     if plane.ndim != 2 or plane.shape != (height, width):
         raise ValueError("OMERO returned an unexpected image plane shape")
-    pixels = plane[plane > 1000] if np.count_nonzero(plane < 1000) / plane.size > 0.1 else plane
-    if pixels.size == 0:
-        stretched = np.zeros(plane.shape, dtype=np.float32)
-    else:
-        lo, hi = np.percentile(pixels, (1, 99))
-        stretched = (plane.astype(np.float32) - lo) / (hi - lo) if hi > lo else np.zeros(plane.shape, dtype=np.float32)
+    mask = grid_mask(plane)
+    stretched = grid_aware_stretch(plane, mask)
     # Pad the source at its bottom/right to preserve the exact 4:1 coordinate scale.
     pad_y, pad_x = (-height) % SCALE, (-width) % SCALE
     if pad_y or pad_x:
         stretched = np.pad(stretched, ((0, pad_y), (0, pad_x)))
+        mask = np.pad(mask, ((0, pad_y), (0, pad_x)), constant_values=True)
     scaled = resize(stretched, (stretched.shape[0] // SCALE, stretched.shape[1] // SCALE), anti_aliasing=True)
     scaled = np.clip(scaled * 255, 0, 255).astype(np.uint8)
     scaled_height, scaled_width = scaled.shape
@@ -106,6 +106,7 @@ def main():
         raise ValueError("DATASET_IDS must contain unique positive integers")
     output = Path(TARGET_DIRECTORY).expanduser()
     output.mkdir(parents=True, exist_ok=True)
+    (output / "grid_masks").mkdir(exist_ok=True)
     logger = logging.getLogger("omero_training_download")
     if not logger.handlers:
         logger.addHandler(logging.StreamHandler())
@@ -130,7 +131,7 @@ def main():
                         print(f"Skipping image {image_id}: not named as an OME-TIFF ({image_name!r})")
                         continue
                     rois = list(getter.get_rois_for_image(image_id))
-                    if not any(not unwrap(roi.getName()) and roi.copyShapes() for roi in rois):
+                    if not DOWNLOAD_ALL_IMAGES and not any(not unwrap(roi.getName()) and roi.copyShapes() for roi in rois):
                         print(f"Skipping image {image_id}: no shapes in unnamed human ROIs")
                         continue
                     stem = f"{dataset_id}_{image_id}"
