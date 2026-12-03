@@ -10,8 +10,8 @@ MODEL = "yolov8n.pt"  # Pretrained Ultralytics detection weights or a local .pt 
 OUTPUT_DIRECTORY = "training_runs"
 RUN_NAME = "cells_and_granules_70"
 EPOCHS = 400
-PATIENCE = 70  # Early stopping when a validation set exists
-BATCH_SIZE = 4
+PATIENCE = 20  # Early stopping when a validation set exists
+BATCH_SIZE = 16
 IMAGE_SIZE = 1024
 DEVICE = 0  # None = automatic selection; e.g. "cpu" or 0
 SEED = 42
