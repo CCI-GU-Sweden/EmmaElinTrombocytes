@@ -55,6 +55,7 @@ def attach_csv_to_dataset(connection, dataset_id, csv_text, prefix="annotations"
     name = f"{prefix}_{datetime.now():%Y-%m-%d_%H-%M-%S}_{uuid4().hex[:8]}.csv"
     if trainsplit is not None:
         name = f"trainsplit_{trainsplit}_{name}"
+    name = f"{dataset_id}_{name}"
     data = csv_text.encode("utf-8")
     with io.BytesIO(data) as source:
         original = gateway.createOriginalFileFromFileObj(

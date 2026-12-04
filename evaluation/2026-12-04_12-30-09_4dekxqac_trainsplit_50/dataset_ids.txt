@@ -1,0 +1,3 @@
+3203
+6904
+model_dir: training_runs/cells_and_granules_50_masked_minmax/weights/best.pt

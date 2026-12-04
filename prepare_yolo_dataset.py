@@ -13,8 +13,8 @@ center-x, center-y, width and height.
 """
 
 SOURCE_DIRECTORY = "training_data"
-TARGET_DIRECTORY = "yolo_dataset_70"
-TRAIN_SPLIT = 70  # 25, 50, or 70 percent of each dataset's manifest images
+TARGET_DIRECTORY = "yolo_dataset_50"
+TRAIN_SPLIT = 50  # 25, 50, or 70 percent of each dataset's manifest images
 RANDOM_SEED = 42
 
 import csv
@@ -92,6 +92,15 @@ def load_splits(source, all_ids):
     return test, val
 
 
+def write_split_manifest(path, ids):
+    """Keep a named manifest in sync with the saved split assignment."""
+    if path.exists():
+        if set(read_ids(path)) != set(ids):
+            raise ValueError(f"{path} does not match the saved split assignment")
+    else:
+        write_ids(path, ids)
+
+
 def group_ids(ids):
     groups = {}
     for pair in sorted(ids):
@@ -156,6 +165,8 @@ def main():
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         raise ValueError(f"Target directory must be empty: {target}")
     test, val = load_splits(source, all_ids)
+    write_split_manifest(source / "manifest_test_images.csv", test)
+    write_split_manifest(source / "manifest_validation_images.csv", val)
     train = []
     excluded = set(test) | set(val)
     for dataset_id, ids in group_ids(all_ids).items():

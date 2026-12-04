@@ -21,7 +21,7 @@ from PIL import Image
 import tifffile as tiff
 import numpy as np
 import config
-from image_quality import grid_mask, grid_aware_stretch, resize_mask
+from image_quality import grid_mask, grid_aware_stretch
 
 label_names = [(0,"Cell"), (1,"Granule"), (2,"Atypical Granule"), (3,"Unclear if Granule")]
 

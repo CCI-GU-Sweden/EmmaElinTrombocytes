@@ -14,7 +14,7 @@ ordinary TIFF overview images and other image names are skipped.
 # Settings: supply an OMERO session token and the group containing the datasets.
 TARGET_DIRECTORY = "training_data"
 DOWNLOAD_ALL_IMAGES = False  # True: all eligible images; False: annotated images only.
-OMERO_TOKEN = "5024726c-5031-4a59-83bb-85b09943e1fa"
+OMERO_TOKEN = ""
 DATASET_IDS = [1159, 1214, 1226, 1305, 1354, 1551, 1803, 1952, 2152, 2201, 2202, 2251, 2351, 2408, 2451]  # Example: [1159, 1214]
 OMERO_GROUP = "Emma-Josefsson-Lab"
 OMERO_HOST = "omero-cci-cli.gu.se"
