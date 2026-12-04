@@ -102,7 +102,7 @@ def collect_dataset(getter, dataset_id):
         has_ground_truth = False
         for roi in getter.get_rois_for_image(image_id):
             name = unwrap(roi.getName())
-            if name == config.AI_ROI_NAME:
+            if name and config.AI_ROI_NAME in name:
                 category = "prediction"
             elif not name:
                 category = "truth"
@@ -163,15 +163,25 @@ def main():
     CCILogger._logger = logger
     ids = [args.dataset] if args.dataset is not None else []
     group, host = args.group, args.use_test_host
+    model_dir = None
     if args.config_name:
         common, settings = read_config_from_file("evaluate", args.config_name)
         group = settings.get("omero_group", common.get("omero_group", group))
         host = settings.get("use_test_host", common.get("use_test_host", host))
         ids = settings.get("dataset_ids", [settings["dataset_id"]] if "dataset_id" in settings else ids)
+        model_dir = settings.get("model_dir")
     if not isinstance(ids, list) or not ids or any(type(x) is not int or x <= 0 for x in ids) or len(set(ids)) != len(ids):
         parser.error("Provide a non-empty list of unique positive integer dataset IDs")
     if not group:
         parser.error("Provide an OMERO group via --group or the configuration")
+    print("Use test host:", host)
+    print("Group:", group)
+    print("Datasets:", ids)
+    print("Model dir:", model_dir if model_dir is not None else "not specified")
+    confirm = input("\nIs this correct? (Press 'y' to confirm, any other key to exit): ").strip().lower()
+    if confirm != "y":
+        print("Exiting. Please check your input and try again.")
+        return
     connection = init(args.token, group, use_test_host=host, init_log=False)
     results = {}
     try:
@@ -200,7 +210,10 @@ def main():
             plot_matrices(output_dir / f"all_datasets_{name}.png", totals[mode], vmax, "All datasets", [name])
         for case in ("missed", "hallucinated"):
             write_cases(output_dir / f"{case}_cases.csv", [row for dataset_id in ids for row in results[dataset_id][mode][case]])
-        (output_dir / "dataset_ids.txt").write_text("".join(f"{dataset_id}\n" for dataset_id in ids))
+        dataset_info = "".join(f"{dataset_id}\n" for dataset_id in ids)
+        if model_dir is not None:
+            dataset_info += f"model_dir: {model_dir}\n"
+        (output_dir / "dataset_ids.txt").write_text(dataset_info)
     print(f"Results saved in {run_dir}/")
 
 

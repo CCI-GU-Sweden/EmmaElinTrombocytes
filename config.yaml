@@ -32,9 +32,10 @@ annotate:
       name: annotate_cells_and_granules
       dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354, 3203,  6904] 
       model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"
+      trainsplit: 50
       filter_border: true
       border_width: 10
-      # When true, remove only ROIs named exactly "from AI" before inference.
+      # When true, remove ROIs whose names contain "from AI" before inference.
       remove_rois: false
       confidence_threshold: 0.0
       min_granule_diameter: 50
@@ -50,3 +51,5 @@ evaluate:
     - config:
       name: evaluate_cells_and_granules
       dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 3203, 1354, 6904]
+
+      model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"
