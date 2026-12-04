@@ -46,13 +46,16 @@ def configure_console_logger(token):
     CCILogger._logger = logger
 
 
-def attach_csv_to_dataset(connection, dataset_id, csv_text, prefix="annotations"):
+def attach_csv_to_dataset(connection, dataset_id, csv_text, prefix="annotations", trainsplit=None):
     """Upload a CSV directly from memory as a new dataset file annotation."""
     gateway = connection.get_omero_connection()
     dataset = connection.get_dataset(dataset_id)
     if dataset is None:
         raise ValueError(f"Dataset {dataset_id} is unavailable; CSV was not attached")
     name = f"{prefix}_{datetime.now():%Y-%m-%d_%H-%M-%S}_{uuid4().hex[:8]}.csv"
+    if trainsplit is not None:
+        name = f"trainsplit_{trainsplit}_{name}"
+    name = f"{dataset_id}_{name}"
     data = csv_text.encode("utf-8")
     with io.BytesIO(data) as source:
         original = gateway.createOriginalFileFromFileObj(
@@ -67,17 +70,17 @@ def attach_csv_to_dataset(connection, dataset_id, csv_text, prefix="annotations"
 
 
 def remove_ai_rois(connection, image_id):
-    """Delete only ROIs explicitly named 'from AI'; preserve unnamed ROIs."""
+    """Delete ROIs whose names contain 'from AI'; preserve unnamed ROIs."""
     gateway = connection.get_omero_connection()
     result = gateway.getRoiService().findByImage(image_id, None)
     roi_ids = []
     for roi in result.rois:
         name = roi.getName()
-        if name is not None and name.getValue() == "from AI":
+        if name is not None and name.getValue() is not None and "from AI" in name.getValue():
             roi_ids.append(roi.getId().getValue())
     if roi_ids:
         gateway.deleteObjects("Roi", roi_ids, wait=True)
-        CCILogger.info(f"Deleted {len(roi_ids)} ROIs named 'from AI' from image {image_id}.")
+        CCILogger.info(f"Deleted {len(roi_ids)} ROIs containing 'from AI' in their name from image {image_id}.")
 
 
 def pixel_size_nm(image):
@@ -167,6 +170,7 @@ def main():
     max_granule_diameter = None
     remove_rois = False
     qc_thresholds_path = None
+    trainsplit = None
 
     if args.config_name is not None:
         config_from_file = read_config_from_file("annotate", args.config_name)
@@ -185,6 +189,7 @@ def main():
             model_dir = Path(config_from_file.get("model_dir", model_dir))
             filter_border = config_from_file.get("filter_border", filter_border)
             remove_rois = config_from_file.get("remove_rois", False)
+            trainsplit = config_from_file.get("trainsplit")
             border_width = config_from_file.get("border_width", border_width)
             confidence_threshold = config_from_file.get("confidence_threshold", confidence_threshold)
             min_granule_diameter = config_from_file.get("min_granule_diameter")
@@ -227,9 +232,10 @@ def main():
 
     print("Datasets:", dataset_ids)
 
-    print("Delete existing ROIs named exactly 'from AI' on eligible images:", remove_rois)
-    print("Unnamed and differently named ROIs will be preserved.")
-    print("ROI name:", config.AI_ROI_NAME)
+    roi_name = f"from AI {trainsplit}" if trainsplit is not None else config.AI_ROI_NAME
+    print("Delete existing ROIs containing 'from AI' in their name on eligible images:", remove_rois)
+    print("Unnamed ROIs and names without 'from AI' will be preserved.")
+    print("ROI name:", roi_name)
     print("ROI description:", config.AI_ROI_DESCRIPTION)
 
 
@@ -282,6 +288,7 @@ def main():
                     if remove_rois:
                         remove_ai_rois(connection, img_id)
                     inference_image = load_inference_image_in_memory(img, img_size=my_img_size)
+                    img_arr = img.getPrimaryPixels().getPlane(theZ=0, theC=0, theT=0)
                     if qc_thresholds is not None:
                         qc, reasons = assess_quality(inference_image, qc_thresholds)
                         qc_writer.writerow([dataset_id, img_name, img_id, bool(reasons), ";".join(reasons), qc["valid_fraction"], qc["contrast"], qc["sharpness"], qc["noise"]])
@@ -292,7 +299,7 @@ def main():
                     pred = yolo_wrapper.predict(img=inference_image)
                     if not pred or len(pred) == 0:
                         CCILogger.warning(f"No prediction returned for image {img_id}")
-                        del pred, inference_image
+                        del pred, inference_image, img_arr
                         continue
 
                     CCILogger.info(f"Processing predictions for image {img_id}")
@@ -362,13 +369,13 @@ def main():
                         CCILogger.info(f"Class ID: {cls_id}, Confidence: {conf:.4f}, Box: {xyxyn}, Color: ({r}, {g}, {b})")
 
                     if shapes:
-                        getter.set_rois_on_image(img_id, shapes, config.AI_ROI_NAME, config.AI_ROI_DESCRIPTION)
+                        getter.set_rois_on_image(img_id, shapes, roi_name, config.AI_ROI_DESCRIPTION)
                         csv_writer.writerows(rows)
                         row_count += len(rows)
                     del pred, boxes, inference_image, img_arr, shapes
 
             if row_count:
-                attach_csv_to_dataset(connection, dataset_id, csv_buffer.getvalue())
+                attach_csv_to_dataset(connection, dataset_id, csv_buffer.getvalue(), trainsplit=trainsplit)
             else:
                 CCILogger.info(f"No annotation rows for dataset {dataset_id}; no CSV attached.")
             csv_buffer.close()

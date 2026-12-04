@@ -30,12 +30,13 @@ annotate:
   configs:
     - config:
       name: annotate_cells_and_granules
-      dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 3203, 1354, 6904] # 1226 was also requested, used it to test multi-dataset annotation and the inference results are on omero
-      model_dir: "cells_and_granules/2026-04-16/06-47/best.pt"
+      dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354, 3203,  6904] 
+      model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"
+      trainsplit: 50
       filter_border: true
       border_width: 10
-      # When true, remove only ROIs named exactly "from AI" before inference.
-      remove_rois: false
+      # When true, remove ROIs whose names contain "from AI" before inference.
+      remove_rois: true
       confidence_threshold: 0.0
       min_granule_diameter: 50
       max_granule_diameter: 300
@@ -49,4 +50,6 @@ evaluate:
   configs:
     - config:
       name: evaluate_cells_and_granules
-      dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 3203, 1354, 6904]
+      dataset_ids: [3203, 6904] # [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354] # 3203, 6904] # 3203 and 6904 are test datasets
+      trainsplit: 50
+      model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"

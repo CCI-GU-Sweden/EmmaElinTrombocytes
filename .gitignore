@@ -217,14 +217,20 @@ __marimo__/
 datafiles/*
 dataset-*/*
 dataset/*
+training_data/*
 runs/*
 lodestar/
 lightning_logs/
 annotations_csv/
 pixel_classifier/runs*
-evaluation/
 training_data/
 yolo_dataset_70/
 yolo_dataset_50/
 yolo_dataset_25/
 qc_data/
+
+# Ignore evaluation runs without a training-split suffix.
+!evaluation/
+/evaluation/*/
+!/evaluation/*_trainsplit_*/
+!/evaluation/*_trainsplit_*/**/*.csv
