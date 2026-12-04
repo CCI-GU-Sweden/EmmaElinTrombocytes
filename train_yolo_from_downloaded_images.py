@@ -5,13 +5,13 @@ For datasets without validation images, training runs for all EPOCHS, without
 validation or early stopping; use weights/last.pt as the final model.
 """
 
-DATASET_DIRECTORY = "yolo_dataset_70"
+DATASET_DIRECTORY = "yolo_dataset_50"
 MODEL = "yolov8n.pt"  # Pretrained Ultralytics detection weights or a local .pt file
 OUTPUT_DIRECTORY = "training_runs"
-RUN_NAME = "cells_and_granules_70"
+RUN_NAME = "cells_and_granules_50_masked_minmax"
 EPOCHS = 400
 PATIENCE = 20  # Early stopping when a validation set exists
-BATCH_SIZE = 16
+BATCH_SIZE = 8
 IMAGE_SIZE = 1024
 DEVICE = 0  # None = automatic selection; e.g. "cpu" or 0
 SEED = 42

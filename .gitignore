@@ -217,6 +217,7 @@ __marimo__/
 datafiles/*
 dataset-*/*
 dataset/*
+training_data/*
 runs/*
 lodestar/
 lightning_logs/

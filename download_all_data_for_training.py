@@ -12,9 +12,9 @@ ordinary TIFF overview images and other image names are skipped.
 """
 
 # Settings: supply an OMERO session token and the group containing the datasets.
-TARGET_DIRECTORY = "qc_data"
-DOWNLOAD_ALL_IMAGES = True  # True: all eligible images; False: annotated images only.
-OMERO_TOKEN = ""
+TARGET_DIRECTORY = "training_data"
+DOWNLOAD_ALL_IMAGES = False  # True: all eligible images; False: annotated images only.
+OMERO_TOKEN = "5024726c-5031-4a59-83bb-85b09943e1fa"
 DATASET_IDS = [1159, 1214, 1226, 1305, 1354, 1551, 1803, 1952, 2152, 2201, 2202, 2251, 2351, 2408, 2451]  # Example: [1159, 1214]
 OMERO_GROUP = "Emma-Josefsson-Lab"
 OMERO_HOST = "omero-cci-cli.gu.se"
@@ -84,7 +84,6 @@ def downscaled_image(image):
     pad_y, pad_x = (-height) % SCALE, (-width) % SCALE
     if pad_y or pad_x:
         stretched = np.pad(stretched, ((0, pad_y), (0, pad_x)))
-        mask = np.pad(mask, ((0, pad_y), (0, pad_x)), constant_values=True)
     scaled = resize(stretched, (stretched.shape[0] // SCALE, stretched.shape[1] // SCALE), anti_aliasing=True)
     scaled = np.clip(scaled * 255, 0, 255).astype(np.uint8)
     scaled_height, scaled_width = scaled.shape
@@ -106,7 +105,6 @@ def main():
         raise ValueError("DATASET_IDS must contain unique positive integers")
     output = Path(TARGET_DIRECTORY).expanduser()
     output.mkdir(parents=True, exist_ok=True)
-    (output / "grid_masks").mkdir(exist_ok=True)
     logger = logging.getLogger("omero_training_download")
     if not logger.handlers:
         logger.addHandler(logging.StreamHandler())
