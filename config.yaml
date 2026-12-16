@@ -30,10 +30,10 @@ annotate:
   configs:
     - config:
       name: annotate_cells_and_granules
-      dataset_ids: [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354, 3203,  6904] 
+      dataset_ids: [1803] # [8005, 1751, 3204, 9203] # [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354, 3203,  6904] 
       model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"
       trainsplit: 50
-      filter_border: true
+      filter_border: false
       border_width: 10
       # When true, remove ROIs whose names contain "from AI" before inference.
       remove_rois: true
@@ -50,6 +50,6 @@ evaluate:
   configs:
     - config:
       name: evaluate_cells_and_granules
-      dataset_ids: [3203, 6904] # [1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354] # 3203, 6904] # 3203 and 6904 are test datasets
+      dataset_ids: [1803] #[8005, 3204, 9203, 1214, 1226, 1305, 1551, 1952, 2202, 3751, 1354] # 3203, 6904] # 3203 and 6904 are test datasets, 1751 images are not loading on omero
       trainsplit: 50
       model_dir: "training_runs/cells_and_granules_50_masked_minmax/weights/best.pt"

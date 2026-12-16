@@ -13,8 +13,8 @@ center-x, center-y, width and height.
 """
 
 SOURCE_DIRECTORY = "training_data"
-TARGET_DIRECTORY = "yolo_dataset_50"
-TRAIN_SPLIT = 50  # 25, 50, or 70 percent of each dataset's manifest images
+TARGET_DIRECTORY = "yolo_dataset_70"
+TRAIN_SPLIT = 70  # 25, 50, or 70 percent of each dataset's manifest images
 RANDOM_SEED = 42
 
 import csv

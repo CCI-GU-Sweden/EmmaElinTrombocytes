@@ -1,0 +1,5 @@
+8005
+1751
+3204
+9203
+model_dir: training_runs/cells_and_granules_50_masked_minmax/weights/best.pt

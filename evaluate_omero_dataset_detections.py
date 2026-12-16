@@ -16,6 +16,7 @@ from scipy.optimize import linear_sum_assignment
 IOU_THRESHOLD = 0.5
 CLASS_COLORS = {"granule": (255, 255, 0), "cell": (0, 181, 255)}
 OUTPUT_DIR = Path("evaluation")
+METRIC_COLUMNS = ["tp", "fp", "fn", "tn", "precision", "recall", "f1_score", "tpr", "fpr", "fnr"]
 
 
 def iou(a, b):
@@ -56,9 +57,18 @@ def metrics(counts):
 def write_csv(path, results):
     with path.open("w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["class", "tp", "fp", "fn", "tn", "precision", "recall", "f1_score", "tpr", "fpr", "fnr"])
+        writer.writerow(["class", *METRIC_COLUMNS])
         for name in CLASS_COLORS:
             writer.writerow([name] + ["N/A" if value is None else value for value in metrics(results[name])])
+
+
+def write_dataset_csv(path, results, mode, class_name):
+    with path.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["dataset_id", *METRIC_COLUMNS])
+        for dataset_id, result in results.items():
+            values = metrics(result[mode]["counts"][class_name])
+            writer.writerow([dataset_id] + ["N/A" if value is None else value for value in values])
 
 
 def write_cases(path, rows):
@@ -209,10 +219,11 @@ def main():
         output_dir.mkdir()
         for dataset_id, result in results.items():
             counts = result[mode]["counts"]
-            write_csv(output_dir / f"{dataset_id}_evaluation_result.csv", counts)
             for name in CLASS_COLORS:
                 plot_matrices(output_dir / f"{dataset_id}_confusion_matrix_{name}.png", counts, vmax, f"Dataset {dataset_id}", [name])
-        write_csv(output_dir / "all_datasets.csv", totals[mode])
+        for name in CLASS_COLORS:
+            write_dataset_csv(output_dir / f"results_{name}s_by_dataset.csv", results, mode, name)
+        write_csv(output_dir / "results_cumulative.csv", totals[mode])
         for name in CLASS_COLORS:
             plot_matrices(output_dir / f"all_datasets_{name}.png", totals[mode], vmax, "All datasets", [name])
         for case in ("missed", "hallucinated"):
