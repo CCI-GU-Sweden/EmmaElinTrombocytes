@@ -16,6 +16,7 @@ from scipy.optimize import linear_sum_assignment
 IOU_THRESHOLD = 0.5
 CLASS_COLORS = {"granule": (255, 255, 0), "cell": (0, 181, 255)}
 OUTPUT_DIR = Path("evaluation")
+METRIC_COLUMNS = ["tp", "fp", "fn", "tn", "precision", "recall", "f1_score", "tpr", "fpr", "fnr"]
 
 
 def iou(a, b):
@@ -27,17 +28,33 @@ def iou(a, b):
     return intersection / (area_a + area_b - intersection)
 
 
-def match_counts(truth, predictions):
-    """Maximize the number of valid one-to-one matches, then their total IoU."""
+def match_indices(truth, predictions):
+    """Return indices of valid one-to-one matches, maximizing count then IoU."""
     if not truth or not predictions:
-        return 0, len(predictions), len(truth)
+        return set(), set()
     overlaps = np.array([[iou(a, b) for b in predictions] for a in truth])
     valid = overlaps > IOU_THRESHOLD
     # A valid match must outweigh any possible change in the total IoU.
     scores = valid * (min(len(truth), len(predictions)) + 1 + overlaps)
     rows, cols = linear_sum_assignment(scores, maximize=True)
-    tp = int(valid[rows, cols].sum())
+    pairs = [(int(row), int(col)) for row, col in zip(rows, cols) if valid[row, col]]
+    return {row for row, _ in pairs}, {col for _, col in pairs}
+
+
+def match_counts(truth, predictions):
+    matched_truth, _ = match_indices(truth, predictions)
+    tp = len(matched_truth)
     return tp, len(predictions) - tp, len(truth) - tp
+
+
+def ignore_border_cell(box, image_width, image_height, mean, std, tolerance, border_width=10):
+    """Identify unmatched cell boxes near a border with an unusual aspect ratio."""
+    x1, y1, x2, y2 = box
+    width, height = x2 - x1, y2 - y1
+    near_border = (x1 <= border_width or y1 <= border_width or
+                   x2 >= image_width - border_width or y2 >= image_height - border_width)
+    aspect = max(width, height) / min(width, height)
+    return near_border and not mean - tolerance * std <= aspect <= mean + tolerance * std
 
 
 def ratio(numerator, denominator):
@@ -56,9 +73,18 @@ def metrics(counts):
 def write_csv(path, results):
     with path.open("w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["class", "tp", "fp", "fn", "tn", "precision", "recall", "f1_score", "tpr", "fpr", "fnr"])
+        writer.writerow(["class", *METRIC_COLUMNS])
         for name in CLASS_COLORS:
             writer.writerow([name] + ["N/A" if value is None else value for value in metrics(results[name])])
+
+
+def write_dataset_csv(path, results, mode, class_name):
+    with path.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["dataset_id", *METRIC_COLUMNS])
+        for dataset_id, result in results.items():
+            values = metrics(result[mode]["counts"][class_name])
+            writer.writerow([dataset_id] + ["N/A" if value is None else value for value in values])
 
 
 def write_cases(path, rows):
@@ -85,7 +111,7 @@ def plot_matrices(path, results, vmax, title, names):
     plt.close(fig)
 
 
-def collect_dataset(getter, dataset_id):
+def collect_dataset(getter, dataset_id, cell_ar_mean, cell_ar_std, cell_ar_tolerance):
     from omero.rtypes import unwrap
     import config
 
@@ -98,6 +124,10 @@ def collect_dataset(getter, dataset_id):
     }
     colors = {color: name for name, color in CLASS_COLORS.items()}
     for image_id in getter.get_image_ids_from_dataset(dataset_id):
+        image = getter.conn.get_image(image_id)
+        if image is None:
+            raise ValueError(f"Image {image_id} is unavailable")
+        image_width, image_height = image.getSizeX(), image.getSizeY()
         boxes = defaultdict(lambda: {"truth": [], "prediction": []})
         has_ground_truth = False
         for roi in getter.get_rois_for_image(image_id):
@@ -131,10 +161,29 @@ def collect_dataset(getter, dataset_id):
             modes.append("annotated_images")
         for mode in modes:
             outcomes[mode]["images"] += 1
+        cell_groups = boxes.get("cell", {"truth": [], "prediction": []})
+        _, matched_cells = match_indices(cell_groups["truth"], cell_groups["prediction"])
+        ignored_cells = [box for index, box in enumerate(cell_groups["prediction"])
+                         if index not in matched_cells and ignore_border_cell(
+                             box, image_width, image_height, cell_ar_mean, cell_ar_std, cell_ar_tolerance)]
         for class_name, groups in boxes.items():
-            values = match_counts(groups["truth"], groups["prediction"])
-            _, fp, fn = values
+            matched_truth, matched_predictions = match_indices(groups["truth"], groups["prediction"])
             for mode in modes:
+                ignored = 0
+                if mode == "annotated_images" and class_name == "cell":
+                    ignored = len(ignored_cells)
+                elif mode == "annotated_images" and class_name == "granule":
+                    for index, (x1, y1, x2, y2) in enumerate(groups["prediction"]):
+                        if index in matched_predictions:
+                            continue
+                        center_x, center_y = (x1 + x2) / 2, (y1 + y2) / 2
+                        if any(cx1 <= center_x <= cx2 and cy1 <= center_y <= cy2
+                               for cx1, cy1, cx2, cy2 in ignored_cells):
+                            ignored += 1
+                tp = len(matched_truth)
+                fp = len(groups["prediction"]) - len(matched_predictions) - ignored
+                fn = len(groups["truth"]) - tp
+                values = (tp, fp, fn)
                 outcome = outcomes[mode]
                 outcome["counts"][class_name] = [a + b for a, b in zip(outcome["counts"][class_name], values)]
                 outcome["missed"].extend([(dataset_id, image_id, "missed", class_name)] * fn)
@@ -165,6 +214,7 @@ def main():
     group, host = args.group, args.use_test_host
     model_dir = None
     trainsplit = None
+    cell_ar_mean = cell_ar_std = cell_ar_tolerance = None
     if args.config_name:
         common, settings = read_config_from_file("evaluate", args.config_name)
         group = settings.get("omero_group", common.get("omero_group", group))
@@ -172,14 +222,23 @@ def main():
         ids = settings.get("dataset_ids", [settings["dataset_id"]] if "dataset_id" in settings else ids)
         model_dir = settings.get("model_dir")
         trainsplit = settings.get("trainsplit")
+        cell_ar_mean = settings.get("cell_AR_mean")
+        cell_ar_std = settings.get("cell_AR_std")
+        cell_ar_tolerance = settings.get("cell_AR_tolerance")
     if not isinstance(ids, list) or not ids or any(type(x) is not int or x <= 0 for x in ids) or len(set(ids)) != len(ids):
         parser.error("Provide a non-empty list of unique positive integer dataset IDs")
     if not group:
         parser.error("Provide an OMERO group via --group or the configuration")
+    for label, value in (("cell_AR_mean", cell_ar_mean), ("cell_AR_std", cell_ar_std), ("cell_AR_tolerance", cell_ar_tolerance)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            parser.error(f"{label} must be a non-negative finite number in the evaluation configuration")
+    if cell_ar_mean < 1:
+        parser.error("cell_AR_mean must be at least 1 (larger dimension / smaller dimension)")
     print("Use test host:", host)
     print("Group:", group)
     print("Datasets:", ids)
     print("Model dir:", model_dir if model_dir is not None else "not specified")
+    print(f"Annotated-image border cell filter: 10 original pixels; aspect ratio {cell_ar_mean} +/- {cell_ar_tolerance} * {cell_ar_std}; unmatched predictions only")
     confirm = input("\nIs this correct? (Press 'y' to confirm, any other key to exit): ").strip().lower()
     if confirm != "y":
         print("Exiting. Please check your input and try again.")
@@ -190,7 +249,7 @@ def main():
         with OmeroGetterCtx(connection) as getter:
             for dataset_id in ids:
                 print(f"Evaluating dataset {dataset_id}")
-                results[dataset_id] = collect_dataset(getter, dataset_id)
+                results[dataset_id] = collect_dataset(getter, dataset_id, cell_ar_mean, cell_ar_std, cell_ar_tolerance)
     finally:
         connection.close()
     modes = ("all_images", "annotated_images")
@@ -203,16 +262,19 @@ def main():
     dataset_info = "".join(f"{dataset_id}\n" for dataset_id in ids)
     if model_dir is not None:
         dataset_info += f"model_dir: {model_dir}\n"
+    dataset_info += (f"annotated_images unmatched cell border filter: 10 original pixels; "
+                     f"aspect ratio mean={cell_ar_mean}, std={cell_ar_std}, tolerance={cell_ar_tolerance}\n")
     (run_dir / "dataset_ids.txt").write_text(dataset_info)
     for mode in modes:
         output_dir = run_dir / mode
         output_dir.mkdir()
         for dataset_id, result in results.items():
             counts = result[mode]["counts"]
-            write_csv(output_dir / f"{dataset_id}_evaluation_result.csv", counts)
             for name in CLASS_COLORS:
                 plot_matrices(output_dir / f"{dataset_id}_confusion_matrix_{name}.png", counts, vmax, f"Dataset {dataset_id}", [name])
-        write_csv(output_dir / "all_datasets.csv", totals[mode])
+        for name in CLASS_COLORS:
+            write_dataset_csv(output_dir / f"results_{name}s_by_dataset.csv", results, mode, name)
+        write_csv(output_dir / "results_cumulative.csv", totals[mode])
         for name in CLASS_COLORS:
             plot_matrices(output_dir / f"all_datasets_{name}.png", totals[mode], vmax, "All datasets", [name])
         for case in ("missed", "hallucinated"):

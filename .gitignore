@@ -228,6 +228,8 @@ yolo_dataset_70/
 yolo_dataset_50/
 yolo_dataset_25/
 qc_data/
+dimension_stats/
+*.docx
 
 # Ignore evaluation runs without a training-split suffix.
 !evaluation/
