@@ -1,0 +1,13 @@
+1803
+8005
+3204
+9203
+1214
+1226
+1305
+1551
+1952
+2202
+3751
+1354
+model_dir: training_runs/cells_and_granules_70_masked_minmax/weights/best.pt

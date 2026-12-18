@@ -64,8 +64,8 @@ def measure_quality(image, mask):
     if mask.shape != array.shape:
         raise ValueError("QC requires a matching 1024x1024 grid mask")
     # Measure at a fixed scale to make whole-dataset calibration practical.
-    valid = image[mask].ravel()
-    fraction = float(len(valid))/float(len(image.ravel()))
+    valid = mask
+    fraction = float(np.count_nonzero(valid)) / valid.size
     if fraction < 0.5:
         return {"valid_fraction": fraction, **{key: None for key in METRICS}}
     values = array.astype(np.float32)

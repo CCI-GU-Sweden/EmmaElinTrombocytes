@@ -12,12 +12,14 @@ import distutils.util
 import math
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from skimage.transform import resize
+from PIL import Image
 from omero.rtypes import unwrap
 from evaluate_omero_dataset_detections import iou, IOU_THRESHOLD, CLASS_COLORS
 from omero.gateway import FileAnnotationWrapper
 from omero.model import FileAnnotationI
 from omero.rtypes import rstring
-from common import init, load_inference_image_in_memory, class_to_color, get_class_name_from_id, add_common_args, read_config_from_file
+from common import init, class_to_color, get_class_name_from_id, add_common_args, read_config_from_file
 from common import crop_from_predicted_bbox, evaluate_granule
 from ccipy.utils.cci_logger import CCILogger
 from ccipy.utils.cci_colors import rgb_color
@@ -25,7 +27,20 @@ from ccipy.yolo_utils.cci_yolo_wrapper import CCIYoloWrapper
 from ccipy.utils.roi_geometry import RoiRectangle
 from ccipy.omero.omero_getter_ctx import OmeroGetterCtx
 from ccipy.omero.geometry_to_roi import geometry_to_roi_shape
-from image_quality import assess_quality, QC_VERSION
+from image_quality import assess_quality, grid_mask, grid_aware_stretch, QC_VERSION
+
+
+def prepare_image_and_qc(plane, thresholds, image_size):
+    """Prepare inference image and evaluate QC using the same raw grid mask."""
+    if plane.ndim != 2 or plane.shape != (4096, 4096) or image_size != 1024:
+        raise ValueError("Image QC requires a 4096x4096 raw plane and 1024-pixel inference image")
+    mask = grid_mask(plane, config.LOW_CUTOFF)
+    stretched = grid_aware_stretch(plane, mask, config.LOW_CUTOFF, config.FRACTION_DARK_TO_USE_CUTOFF)
+    scaled = resize(stretched, (image_size, image_size), anti_aliasing=True)
+    pixels = np.clip(scaled * 255.0, 0, 255).astype(np.uint8)
+    valid = ~resize(mask, (image_size, image_size), order=0, preserve_range=True, anti_aliasing=False).astype(bool)
+    _, reasons = assess_quality(pixels, valid, thresholds)
+    return Image.fromarray(pixels).convert("RGB"), reasons
 
 
 def ground_truth_boxes(getter, image_id):
@@ -74,13 +89,33 @@ def match_detections(truth, detections):
     return matched_truth, matched_detections
 
 
-def attach_result_csv(connection, dataset_id, csv_text, run_timestamp, case):
+def classify_detections(truth, detections, rejected):
+    """Match accepted detections first, then rejected detections to remaining truth."""
+    if len(detections) != len(rejected):
+        raise ValueError("Every detection must have a rejection status")
+    accepted_indices = [i for i, is_rejected in enumerate(rejected) if not is_rejected]
+    rejected_indices = [i for i, is_rejected in enumerate(rejected) if is_rejected]
+    accepted_truth, accepted_matches = match_detections(truth, [detections[i] for i in accepted_indices])
+    remaining_truth_indices = [i for i in range(len(truth)) if i not in accepted_truth]
+    _, rejected_matches = match_detections(
+        [truth[i] for i in remaining_truth_indices], [detections[i] for i in rejected_indices]
+    )
+    outcomes = ["FP"] * len(detections)
+    for i in accepted_matches:
+        outcomes[accepted_indices[i]] = "TP"
+    for i in rejected_matches:
+        outcomes[rejected_indices[i]] = "FN"
+    return outcomes, accepted_truth
+
+
+def attach_result_csv(connection, dataset_id, csv_text, run_timestamp, case, trainsplit=None):
     """Attach one of this run's per-dataset result CSVs."""
     gateway = connection.get_omero_connection()
     dataset = connection.get_dataset(dataset_id)
     if dataset is None:
         raise ValueError(f"Dataset {dataset_id} is unavailable; CSV was not attached")
-    name = f"{run_timestamp}_{dataset_id}_{case}.csv"
+    split_part = f"_{trainsplit}" if trainsplit is not None else ""
+    name = f"{dataset_id}{split_part}_{case}_{run_timestamp}.csv"
     data = csv_text.encode("utf-8")
     with io.BytesIO(data) as source:
         original = gateway.createOriginalFileFromFileObj(source, "/", name, len(data), mimetype="text/csv")
@@ -263,7 +298,7 @@ def main():
             confidence_threshold = config_from_file.get("confidence_threshold", confidence_threshold)
             min_granule_diameter = config_from_file.get("min_granule_diameter")
             max_granule_diameter = config_from_file.get("max_granule_diameter")
-            qc_thresholds_path = config_from_file.get("qc_thresholds")
+            qc_thresholds_path = config_from_file.get("qc_thresholds", config_from_file.get("thresholds"))
 
             #overrides for common config with specific config values if they exist
             group = config_from_file.get("omero_group", group)
@@ -289,12 +324,16 @@ def main():
     if quality_enabled and not (0 <= min_granule_diameter <= max_granule_diameter):
         raise ValueError("Invalid granule diameter range")
 
-    qc_thresholds = None
-    if qc_thresholds_path:
-        qc_config = json.loads(Path(qc_thresholds_path).read_text(encoding="utf-8"))
-        if qc_config.get("version") != QC_VERSION or qc_config.get("image_size") != config.YOLO_IMAGE_SIZE or config.YOLO_IMAGE_SIZE != 1024:
-            raise ValueError("QC calibration must be version 2 and match the 1024-pixel inference image; re-download and recalibrate older images")
-        qc_thresholds = qc_config["thresholds"]
+    if not qc_thresholds_path:
+        raise ValueError("Set qc_thresholds or thresholds in the annotation config to a QC calibration")
+    qc_config = json.loads(Path(qc_thresholds_path).read_text(encoding="utf-8"))
+    if qc_config.get("version") not in (1, QC_VERSION) or qc_config.get("image_size") != config.YOLO_IMAGE_SIZE or config.YOLO_IMAGE_SIZE != 1024:
+        raise ValueError("QC calibration must be version 1 or 2 and match the 1024-pixel inference image")
+    if qc_config.get("version") == 1:
+        CCILogger.warning("Using version 1 QC thresholds with the current masked QC measurements; flags may differ from the original calibration method.")
+    qc_thresholds = qc_config["thresholds"]
+    if any(key not in qc_thresholds or not isinstance(qc_thresholds[key], (int, float)) or not math.isfinite(qc_thresholds[key]) for key in ("contrast", "sharpness", "noise")):
+        raise ValueError("QC calibration must contain finite contrast, sharpness and noise thresholds")
 
     print("Use test host:", use_test_host)
     print("Group:", group)
@@ -335,7 +374,7 @@ def main():
             CCILogger.info(f"Processing dataset {dataset_id}.")
             csv_buffer = io.StringIO(newline="")
             csv_writer = csv.writer(csv_buffer)
-            detection_header = ["dataset", "image name", "image id", "pixel size nm", "class name", "class id", "color", "conf", "TP or FP", "x topleft pixels", "y topleft pixels", "width pixels", "height pixels", "object diameter nm", "object validity", "rejection reason"]
+            detection_header = ["dataset", "image name", "image id", "pixel size nm", "class name", "class id", "color", "conf", "TP/FP/FN", "x topleft pixels", "y topleft pixels", "width pixels", "height pixels", "object diameter nm", "object validity", "rejection reason"]
             csv_writer.writerow(detection_header)
             fp_buffer = io.StringIO(newline="")
             fp_writer = csv.writer(fp_buffer)
@@ -346,8 +385,7 @@ def main():
             row_count = 0
             qc_buffer = io.StringIO(newline="")
             qc_writer = csv.writer(qc_buffer)
-            qc_writer.writerow(["dataset", "image name", "image id", "QC_FLAG", "reasons", "valid_fraction", "contrast", "sharpness", "noise"])
-            qc_count = 0
+            qc_writer.writerow(["dataset", "image id", "qc result", "reason"])
 
             with OmeroGetterCtx(connection) as getter:
 
@@ -357,23 +395,22 @@ def main():
                     img_name = img.getName()
                     if not (img_name.endswith("ome.tif") or img_name.endswith("ome.tiff")):
                         CCILogger.info(f"Skipping image {img_id}: not an OME-TIF or OME-TIFF.")
+                        qc_writer.writerow([dataset_id, img_id, "SKIPPED", "not an OME-TIFF"])
                         continue
 
                     if (img.getSizeX(), img.getSizeY()) != (4096, 4096) or (img.getSizeZ(), img.getSizeC(), img.getSizeT()) != (1, 1, 1):
                         CCILogger.warning(f"Skipping image {img_id}: inference requires a 4096x4096 single-plane grayscale image.")
+                        qc_writer.writerow([dataset_id, img_id, "SKIPPED", "inference requires a 4096x4096 single-plane grayscale image"])
                         continue
 
+                    img_arr = img.getPrimaryPixels().getPlane(theZ=0, theC=0, theT=0)
+                    inference_image, reasons = prepare_image_and_qc(img_arr, qc_thresholds, my_img_size)
+                    qc_writer.writerow([dataset_id, img_id, "FLAGGED" if reasons else "PASS", ";".join(reasons)])
+                    if reasons:
+                        CCILogger.warning(f"QC_FLAG image {img_id}: {', '.join(reasons)}")
                     if remove_rois:
                         remove_ai_rois(connection, img_id)
                     truth = ground_truth_boxes(getter, img_id)
-                    inference_image = load_inference_image_in_memory(img, img_size=my_img_size)
-                    img_arr = img.getPrimaryPixels().getPlane(theZ=0, theC=0, theT=0)
-                    if qc_thresholds is not None:
-                        qc, reasons = assess_quality(inference_image, qc_thresholds)
-                        qc_writer.writerow([dataset_id, img_name, img_id, bool(reasons), ";".join(reasons), qc["valid_fraction"], qc["contrast"], qc["sharpness"], qc["noise"]])
-                        qc_count += 1
-                        if reasons:
-                            CCILogger.warning(f"QC_FLAG image {img_id}: {', '.join(reasons)}")
                     img_width, img_height = img.getSizeX(), img.getSizeY()
                     pred = yolo_wrapper.predict(img=inference_image)
                     if not pred or len(pred) == 0:
@@ -404,6 +441,7 @@ def main():
                     shapes = []
                     rows = []
                     detections = []
+                    rejected_detections = []
                     for box in boxes:
                         cls_id = int(box.cls[0])
                         conf = float(box.conf[0])
@@ -449,13 +487,13 @@ def main():
                         shapes.append(roi_shape)
                         rows.append([dataset_id, img_name, img_id, px_size, class_name, cls_id, color, conf, rect.x, rect.y, rect.width, rect.height, object_diameter, quality_check, rejection_reason])
                         detections.append((class_name, (rect.x, rect.y, rect.width, rect.height)))
+                        rejected_detections.append(quality_check is False)
                         CCILogger.info(f"Class ID: {cls_id}, Confidence: {conf:.4f}, Box: {xyxyn}, Color: ({r}, {g}, {b})")
 
                     if shapes:
                         getter.set_rois_on_image(img_id, shapes, roi_name, config.AI_ROI_DESCRIPTION)
-                    matched_truth, matched_detections = match_detections(truth, detections)
-                    for index, row in enumerate(rows):
-                        outcome = "TP" if index in matched_detections else "FP"
+                    outcomes, matched_truth = classify_detections(truth, detections, rejected_detections)
+                    for row, outcome in zip(rows, outcomes):
                         result_row = row[:8] + [outcome] + row[8:]
                         csv_writer.writerow(result_row)
                         if outcome == "FP":
@@ -466,14 +504,13 @@ def main():
                     row_count += len(rows)
                     del pred, boxes, inference_image, img_arr, shapes
 
-            attach_result_csv(connection, dataset_id, csv_buffer.getvalue(), run_timestamp, "results")
-            attach_result_csv(connection, dataset_id, fp_buffer.getvalue(), run_timestamp, "false_positives")
-            attach_result_csv(connection, dataset_id, fn_buffer.getvalue(), run_timestamp, "false_negatives")
+            attach_result_csv(connection, dataset_id, csv_buffer.getvalue(), run_timestamp, "results", trainsplit)
+            attach_result_csv(connection, dataset_id, fp_buffer.getvalue(), run_timestamp, "false_positives", trainsplit)
+            attach_result_csv(connection, dataset_id, fn_buffer.getvalue(), run_timestamp, "false_negatives", trainsplit)
             csv_buffer.close()
             fp_buffer.close()
             fn_buffer.close()
-            if qc_count:
-                attach_csv_to_dataset(connection, dataset_id, qc_buffer.getvalue(), prefix="image_qc")
+            attach_result_csv(connection, dataset_id, qc_buffer.getvalue(), run_timestamp, "image_qc", trainsplit)
             qc_buffer.close()
         CCILogger.info("Done.")
     finally:
